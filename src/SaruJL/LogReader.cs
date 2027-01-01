@@ -14,6 +14,7 @@ internal static class LogReader
         var terminal = new SaruTermTranscript();
         SaruTermTranscript? normal = null;
         var tmux = new TmuxLog();
+        TmuxInference? inference = new();
         int count = 0, invalid = 0;
         bool recognized = false, pending = false;
 
@@ -36,6 +37,7 @@ internal static class LogReader
                         if (StringField(data, "text") is string output)
                         {
                             recognized = true;
+                            inference?.Write(output, item, terminal);
                             // Both views share a transcript until the first confirmed omission.
                             if (tmux.IsMarked(data)) normal ??= terminal.Fork();
                             else normal?.Write(output);
@@ -43,13 +45,22 @@ internal static class LogReader
                         }
                         else invalid++;
                         break;
-                    case "shell.start" or "shell.exit":
+                    case "shell.start":
+                        inference?.Start(data);
+                        recognized = true;
+                        break;
+                    case "resize":
+                        inference?.Resize(data);
+                        break;
+                    case "shell.exit":
+                        inference?.End();
                         recognized = true;
                         break;
                     case "session.start":
                         recognized |= StringField(data, "shell") != null;
                         break;
                     case "recording.pause":
+                        inference?.Pause();
                         tmux.EndInterval();
                         terminal.Pause();
                         normal?.Pause();
@@ -60,6 +71,7 @@ internal static class LogReader
                         normal?.Seal();
                         break;
                     case "session.close":
+                        inference?.End();
                         tmux.EndInterval();
                         terminal.Seal();
                         normal?.Seal();
@@ -67,7 +79,12 @@ internal static class LogReader
                     case "tmux.attach" or "tmux.session.update" or "tmux.window.open"
                         or "tmux.window.update" or "tmux.window.close" or "tmux.pane.open"
                         or "tmux.pane.update" or "tmux.pane.close" or "tmux.output":
-                        if (tmux.Record(kind, data)) recognized = true;
+                        if (tmux.Record(kind, data))
+                        {
+                            recognized = true;
+                            // Even a late native record takes precedence over screen estimates.
+                            if (kind == "tmux.output") inference = null;
+                        }
                         else invalid++;
                         break;
                     // input.line is the cursor line at Enter, often already in output.
@@ -87,6 +104,9 @@ internal static class LogReader
             }
         }
         var fullText = terminal.ToString();
+        inference?.End();
+        if (inference is { HasPanes: true })
+            return new(fullText, recognized, count, invalid, inference.NormalText, inference.BuildPanes(), pending);
         return new(fullText, recognized, count, invalid, normal?.ToString() ?? fullText, tmux.BuildPanes(), pending);
     }
 
@@ -239,6 +259,20 @@ internal sealed class SaruTermTranscript
         cursor = 0;
         state = State.Text;
         clearing = false;
+    }
+
+    // Keep the provisional transcript of an alternate screen unless it proves
+    // to be a split tmux display. The complete terminal transcript is independent.
+    public int Mark()
+    {
+        Seal();
+        return history.Length;
+    }
+
+    public void DiscardAfter(int mark)
+    {
+        Seal();
+        history.Length = mark;
     }
 
     public override string ToString() => history.ToString() + line;

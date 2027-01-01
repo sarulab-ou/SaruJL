@@ -189,8 +189,11 @@ public partial class MainWindow : Window
         if (_document.HasPendingLine) StatusText.Text += "    ｜    末尾の行は読み込み待ち";
         if (tab != null)
         {
-            StatusText.Text += $"    ｜    tmux {_document.Panes.Count} ペイン";
-            if (tab.Pane != null)
+            string origin = _document.Panes[0].IsEstimated ? "推定" : "tmux";
+            StatusText.Text += $"    ｜    {origin} {_document.Panes.Count} ペイン";
+            if (tab.Pane?.IsEstimated == true)
+                StatusText.Text += $"    ｜    {tab.Name}";
+            else if (tab.Pane != null)
                 StatusText.Text += $"    ｜    {tab.Location}    {tab.Name}" + (tab.Pane.IsClosed ? "（記録終了）" : "");
         }
         if (!IsRawMode && string.IsNullOrWhiteSpace(text))

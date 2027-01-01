@@ -3,7 +3,8 @@ using System.Text.Json;
 namespace SaruJL;
 
 internal sealed record TmuxPane(string ServerId, string PaneId, string SessionId, string SessionName,
-    string WindowId, string WindowName, string Title, string Command, string Text, bool IsClosed);
+    string WindowId, string WindowName, string Title, string Command, string Text, bool IsClosed,
+    bool IsEstimated = false);
 
 // One instance per file. Session and window membership can change independently
 // of the pane identity. A new server can reuse all three tmux IDs.

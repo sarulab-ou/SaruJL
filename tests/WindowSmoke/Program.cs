@@ -49,7 +49,7 @@ internal static class Program
                     await TestLiveFileAsync(screenshot);
                     await TestLivePanesAsync();
                     await TestUpdateDialogsAsync();
-                    Console.WriteLine("Window OK: live file, live panes, split ANSI, Japanese, reload, search, wrapping, JSON Lines, offline update dialogs.");
+                    Console.WriteLine("Window OK: live file, live and estimated panes, split ANSI, Japanese, reload, search, wrapping, JSON Lines, offline update dialogs.");
                 }
                 else if (tmux)
                 {
@@ -198,6 +198,7 @@ internal static class Program
             File.WriteAllText(legacy, """{"event":"output","data":{"text":"plain"}}""");
             await window.LoadFileAsync(legacy);
             Check(!tabs.IsVisible && window.SaruTermMenu.IsChecked && box.Text == "plain", "Stale tabs in a legacy log.");
+            await CheckEstimatedPanesAsync(window, legacy);
         }
         finally
         {
@@ -206,6 +207,61 @@ internal static class Program
             File.Delete(legacy);
             folder.Delete();
         }
+    }
+
+    private static async Task CheckEstimatedPanesAsync(MainWindow window, string path)
+    {
+        var log = new StringBuilder();
+        var time = DateTimeOffset.Parse("2027-01-01T10:00:00+09:00");
+        void Record(string kind, object data)
+        {
+            log.AppendLine(JsonSerializer.Serialize(new { time, @event = kind, data }));
+            time = time.AddMilliseconds(20);
+        }
+        void Output(string text) => Record("output", new { text });
+        Record("shell.start", new { cols = 81, rows = 12 });
+        Output("before\r\n");
+        Output("\x1b[?1049h\x1b[2J");
+        // Two lines per side scroll up one row per frame. Only screen output is recorded.
+        for (int first = 1; first <= 3; first++)
+        {
+            var frame = new StringBuilder();
+            for (int row = 1; row <= 11; row++)
+            {
+                string left = row <= 2 ? $"left {first + row - 1}" : "";
+                string right = row <= 2 ? $"right {first + row - 1}" : "";
+                frame.Append($"\x1b[{row};1H{left,-40}│{right,-40}");
+            }
+            Output(frame.Append("\x1b[12;1H[work] 0:sh*").ToString());
+        }
+        Output("\x1b[?1049l");
+        Output("after\r\n");
+        File.WriteAllText(path, log.ToString());
+        await window.LoadFileAsync(path);
+
+        var tabs = window.PaneTabs;
+        var box = window.Transcript;
+        Check(tabs.IsVisible && tabs.Items.Count == 3 && tabs.SelectedIndex == 0 &&
+            box.Text.ReplaceLineEndings("\n") == "before\nafter\n", "Estimated panes leaked into the normal terminal.");
+        void CheckSide(string side, string text) =>
+            Check(tabs.IsVisible && tabs.SelectedItem is PaneTab { Pane.IsEstimated: true } tab &&
+                tab.Label == $"{side}（推定）" && box.Text.ReplaceLineEndings("\n").TrimEnd() == text,
+                $"Estimated {side} pane label, selection or history was incorrect.");
+        tabs.SelectedIndex = 1;
+        CheckSide("左", "left 1\nleft 2\nleft 3\nleft 4");
+        tabs.SelectedIndex = 2;
+        const string rightHistory = "right 1\nright 2\nright 3\nright 4";
+        CheckSide("右", rightHistory);
+        window.WholeMenu.IsChecked = true;
+        Check(!tabs.IsVisible && box.Text.Contains("│") && box.Text.Contains("[work] 0:sh*"), "Missing full tmux screen.");
+        window.SaruTermMenu.IsChecked = true;
+        CheckSide("右", rightHistory);
+        window.RawMenu.IsChecked = true;
+        Check(!tabs.IsVisible && box.Text == log.ToString(), "Inferred panes changed the raw log.");
+        window.SaruTermMenu.IsChecked = true;
+        CheckSide("右", rightHistory);
+        await ReloadWithF5Async(window);
+        CheckSide("右", rightHistory);
     }
 
     private static async Task CheckTmuxAsync(string path, string? screenshot)

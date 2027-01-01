@@ -34,6 +34,7 @@ Check(!LogReader.Parse("42\n{}\n").IsSaruTerm && LogReader.Parse("").Count == 0,
 VerifyIntervals();
 VerifyBoundaries();
 VerifyPaneMetadata();
+TmuxInferenceTests.Run();
 if (args is ["--tmux", string tmuxFile])
 {
     VerifyTmuxSample(LogReader.Parse(File.ReadAllText(tmuxFile)));
@@ -50,7 +51,7 @@ else if (args is [string file] && file != "--tmux")
     Console.WriteLine("Sample OK: 38 records, 7 transcript lines.");
 }
 else if (args.Length > 0) throw new ArgumentException("LogSmoke [sample.jsonl | --tmux tmux.jsonl]");
-Console.WriteLine("Log OK: ANSI, edits, Japanese, partial lines, intervals, reconnects and pane metadata.");
+Console.WriteLine("Log OK: ANSI, edits, Japanese, partial lines, intervals, reconnects, native and estimated tmux panes.");
 
 static void VerifyIntervals()
 {
