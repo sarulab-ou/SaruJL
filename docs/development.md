@@ -1,0 +1,41 @@
+# SaruJL のビルドと検証
+
+Windows x64、.NET 10 SDK、PowerShell 7 を使用します。リポジトリのルートから実行してください。アプリは WPF 製で、実行時の WebView2 や Node.js は不要です。更新処理には Windows PowerShell を使用します。
+
+```powershell
+dotnet build SaruJL.slnx -c Release --disable-build-servers -warnaserror
+dotnet run --project tests/LogSmoke -c Release --no-build
+dotnet run --project tests/WindowSmoke -c Release --no-build
+dotnet run --project tests/UpdateSmoke -c Release --no-build
+```
+
+- LogSmoke は分割されたエスケープ列、画面消去、行内編集、日本語、不正行などを検証します。
+- WindowSmoke は合成ログを使い、記録中の再読み込み、表示モード、検索、折り返し、模擬応答による更新ダイアログを確認します。GUI が短時間開きます。
+- UpdateSmoke は模擬 GitHub 応答でバージョン、URL、サイズ、ハッシュ、キャンセルを確認し、一時フォルダー内で置き換え、再起動、失敗時の復旧を検証します。
+- 開発時に指定された 38 件のサンプルを追加検証する場合は LogSmoke に `-- <パス>`、WindowSmoke に `-- --sample <パス>` を指定します。実ログはリポジトリや配布物に含めません。
+
+## 配布物
+
+インストーラーには WSL Ubuntu 24.04 x64 の NSIS を使います。初回のツール準備は固定したパッケージの SHA-256 を確認し、作業ツリーの `.tools` へ展開します。ローカルの deb ファイルを使う場合は `-PackageCache <フォルダー>` を付けます。
+
+```powershell
+./scripts/Install-InstallerTools.ps1
+./scripts/Build-Installer.ps1
+./scripts/Test-Installer.ps1
+dotnet run --project tests/UpdateSmoke -c Release --no-build -- --restart artifacts/release/SaruJL-0.1.0-Update-x64.zip
+```
+
+Build-Installer は自己完結型の発行、更新 ZIP 作成、セットアップ作成の順に実行します。Test-Installer は `/NoIntegration` でレジストリ登録やショートカット作成を省き、専用フォルダーでインストール、ファイル照合、再インストール、アンインストール、ユーザーファイルの保護を確認します。UpdateSmoke の `--restart` は指定の配布 ZIP を隔離先に適用し、本物の GUI がログを開き直すことを確認して閉じます。信頼できるローカルビルドだけを指定してください。
+
+アプリアイコンを変更する場合は `scripts/New-AppIcon.ps1` から `src/SaruJL/SaruJL.ico` を再生成します。
+
+## 更新用リリース
+
+`src/SaruJL/SaruJL.csproj` の Version を 3 要素の番号にします。配布するときは `sarulab-ou/SaruJL` の GitHub Releases にタグ `vX.Y.Z` の正式版として `artifacts/release` の以下の 4 点を添付します。ビルド処理は公開を行いません。
+
+- `SaruJL-X.Y.Z-Setup-x64.exe`
+- `SaruJL-X.Y.Z-SHA256SUMS.txt`
+- `SaruJL-X.Y.Z-Update-x64.zip`
+- `SaruJL-X.Y.Z-Update-SHA256SUMS.txt`
+
+アプリは実行中より新しい正式版のみ更新対象にします。ZIP 直下には実行ファイルと `update-manifest.json` を置きます。更新処理は現在のアプリに埋め込まれたスクリプトを使用し、検証した配布ファイルのみ入れ替えます。アンインストーラーとインストール情報は ZIP に含めません。

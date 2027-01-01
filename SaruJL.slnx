@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="src/SaruJL/SaruJL.csproj" />
+  <Folder Name="/tests/">
+    <Project Path="tests/LogSmoke/LogSmoke.csproj" />
+    <Project Path="tests/UpdateSmoke/UpdateSmoke.csproj" />
+    <Project Path="tests/WindowSmoke/WindowSmoke.csproj" />
+  </Folder>
+</Solution>
