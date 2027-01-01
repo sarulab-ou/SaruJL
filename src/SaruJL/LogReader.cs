@@ -4,15 +4,18 @@ using System.Text.Json;
 
 namespace SaruJL;
 
-internal sealed record LogDocument(string Text, bool IsSaruTerm, int Count, int InvalidCount);
+internal sealed record LogDocument(string Text, bool IsSaruTerm, int Count, int InvalidCount,
+    string NormalText, IReadOnlyList<TmuxPane> Panes, bool HasPendingLine);
 
 internal static class LogReader
 {
     public static LogDocument Parse(string text)
     {
         var terminal = new SaruTermTranscript();
+        SaruTermTranscript? normal = null;
+        var tmux = new TmuxLog();
         int count = 0, invalid = 0;
-        bool recognized = false;
+        bool recognized = false, pending = false;
 
         using var reader = new StringReader(text);
         while (reader.ReadLine() is string line)
@@ -33,6 +36,9 @@ internal static class LogReader
                         if (StringField(data, "text") is string output)
                         {
                             recognized = true;
+                            // Both views share a transcript until the first confirmed omission.
+                            if (tmux.IsMarked(data)) normal ??= terminal.Fork();
+                            else normal?.Write(output);
                             terminal.Write(output);
                         }
                         else invalid++;
@@ -44,7 +50,25 @@ internal static class LogReader
                         recognized |= StringField(data, "shell") != null;
                         break;
                     case "recording.pause":
+                        tmux.EndInterval();
                         terminal.Pause();
+                        normal?.Pause();
+                        break;
+                    case "tmux.detach":
+                        if (!tmux.Detach(data)) break;
+                        terminal.Seal();
+                        normal?.Seal();
+                        break;
+                    case "session.close":
+                        tmux.EndInterval();
+                        terminal.Seal();
+                        normal?.Seal();
+                        break;
+                    case "tmux.attach" or "tmux.session.update" or "tmux.window.open"
+                        or "tmux.window.update" or "tmux.window.close" or "tmux.pane.open"
+                        or "tmux.pane.update" or "tmux.pane.close" or "tmux.output":
+                        if (tmux.Record(kind, data)) recognized = true;
+                        else invalid++;
                         break;
                     // input.line is the cursor line at Enter, often already in output.
                     // Never synthesize keystrokes or duplicate the terminal echo.
@@ -52,14 +76,34 @@ internal static class LogReader
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException)
             {
-                // A truncated final record must not hide the rest of a live log.
+                if (ex is JsonException && reader.Peek() < 0 && text[^1] is not ('\r' or '\n')
+                    && IsIncomplete(line))
+                {
+                    count--;
+                    pending = true;
+                    break;
+                }
                 invalid++;
             }
         }
-        return new(terminal.ToString(), recognized, count, invalid);
+        var fullText = terminal.ToString();
+        return new(fullText, recognized, count, invalid, normal?.ToString() ?? fullText, tmux.BuildPanes(), pending);
     }
 
-    private static string? StringField(JsonElement item, string name) =>
+    // Retry only a failed, unterminated final line as a streaming JSON prefix.
+    // An already invalid token still throws even if more bytes might arrive.
+    private static bool IsIncomplete(string line)
+    {
+        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(line), isFinalBlock: false, state: default);
+        try
+        {
+            while (reader.Read()) { }
+            return true;
+        }
+        catch (JsonException) { return false; }
+    }
+
+    internal static string? StringField(this JsonElement item, string name) =>
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value)
         && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }
@@ -76,6 +120,18 @@ internal sealed class SaruTermTranscript
     private int parameter;
     private bool hasMoreParameters;
     private bool clearing;
+
+    public SaruTermTranscript Fork()
+    {
+        var copy = new SaruTermTranscript
+        {
+            state = state, cursor = cursor, parameter = parameter,
+            hasMoreParameters = hasMoreParameters, clearing = clearing
+        };
+        copy.history.Append(history);
+        copy.line.Append(line);
+        return copy;
+    }
 
     public void Write(string chunk)
     {
@@ -171,7 +227,18 @@ internal sealed class SaruTermTranscript
     {
         if (line.Length != 0) EndLine();
         history.AppendLine("[記録を一時停止]");
+        Seal();
+    }
+
+    // A new observation cannot overwrite text or finish an escape sequence from
+    // a previous interval. Preserve the text without inventing a line break.
+    public void Seal()
+    {
+        history.Append(line);
+        line.Clear();
+        cursor = 0;
         state = State.Text;
+        clearing = false;
     }
 
     public override string ToString() => history.ToString() + line;

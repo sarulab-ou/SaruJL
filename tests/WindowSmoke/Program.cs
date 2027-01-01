@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -6,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -18,15 +20,22 @@ internal static class Program
     private static int Main(string[] args)
     {
         string? sample = null, screenshot = null;
+        bool tmux = false;
         for (int i = 0; i < args.Length; i += 2)
         {
-            if (i + 1 >= args.Length || args[i] is not ("--sample" or "--screenshot"))
+            if (i + 1 >= args.Length || args[i] is not ("--sample" or "--tmux" or "--screenshot")
+                || (args[i] != "--screenshot" && sample != null))
             {
-                Console.Error.WriteLine("WindowSmoke [--sample 20270101_163014.jsonl] [--screenshot new.png]");
+                Console.Error.WriteLine("WindowSmoke [--sample sample.jsonl | --tmux tmux.jsonl] [--screenshot new.png]");
                 return 2;
             }
-            if (args[i] == "--sample") sample = Path.GetFullPath(args[i + 1]);
-            else screenshot = Path.GetFullPath(args[i + 1]);
+            string path = Path.GetFullPath(args[i + 1]);
+            if (args[i] == "--screenshot") screenshot = path;
+            else
+            {
+                sample = path;
+                tmux = args[i] == "--tmux";
+            }
         }
 
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -38,12 +47,20 @@ internal static class Program
                 if (sample is null)
                 {
                     await TestLiveFileAsync(screenshot);
+                    await TestLivePanesAsync();
                     await TestUpdateDialogsAsync();
+                    Console.WriteLine("Window OK: live file, live panes, split ANSI, Japanese, reload, search, wrapping, JSON Lines, offline update dialogs.");
                 }
-                else await CheckViewerAsync(sample, screenshot);
-                Console.WriteLine(sample is null
-                    ? "Window OK: live file, split ANSI, Japanese, reload, search, wrapping, JSON Lines, offline update dialogs."
-                    : "Window OK: read-only SaruTerm sample, history, search, wrapping, JSON Lines.");
+                else if (tmux)
+                {
+                    await CheckTmuxAsync(sample, screenshot);
+                    Console.WriteLine("Window OK: normal terminal, five panes, whole terminal, JSON Lines, search, copy, F5.");
+                }
+                else
+                {
+                    await CheckViewerAsync(sample, screenshot);
+                    Console.WriteLine("Window OK: read-only SaruTerm sample, history, search, wrapping, JSON Lines.");
+                }
                 result = 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); }
@@ -97,6 +114,7 @@ internal static class Program
             await WaitForAsync(() => window.CurrentFilePath == path && box.Text.Length > 0,
                 "The startup file was not opened.");
             Check(box.IsReadOnly && window.SaruTermMenu.IsChecked, "Expected read-only transcript mode.");
+            Check(!window.PaneTabs.IsVisible, "A non-tmux log should not show tabs.");
             string text = box.Text;
             int ls = text.IndexOf("$ ls", StringComparison.Ordinal);
             int exit = text.IndexOf("$ exit", StringComparison.Ordinal);
@@ -137,6 +155,175 @@ internal static class Program
             await WaitForAsync(() => box.SelectedText == "$ exit", "Search did not select the command.");
         }
         finally { window.Close(); }
+    }
+
+    private static async Task TestLivePanesAsync()
+    {
+        var folder = Directory.CreateTempSubdirectory("SaruJL-live-");
+        string path = Path.Combine(folder.FullName, "panes.jsonl");
+        string legacy = Path.Combine(folder.FullName, "legacy.txt");
+        var window = new MainWindow { ShowActivated = false, Width = 810 };
+        window.Show();
+        try
+        {
+            // Several identical titles in a narrow window. The last pane's metadata is late.
+            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            using var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+            void Record(string kind, object data) =>
+                writer.WriteLine(JsonSerializer.Serialize(new { @event = kind, data }));
+            for (int i = 0; i < 24; i++)
+                Record("tmux.pane.open", new { serverId = "s", sessionId = "$1", pane = $"%{i}", title = "work" });
+            Record("tmux.output", new { serverId = "s", sessionId = "$1", pane = "%24", text = "first" });
+            writer.Write("{\"event\":\"tmux.output\",\"data\":{");
+            await window.LoadFileAsync(path);
+            var tabs = window.PaneTabs;
+            var box = window.Transcript;
+            Check(tabs.Items.Count == 26 && tabs.SelectedIndex == 25 && box.Text == "first" &&
+                window.StatusText.Text.Contains("読み込み待ち"), "Missing provisional pane or partial line status.");
+            box.Select(1, 3);
+            tabs.SelectedIndex = 1;
+            Check(box.Text.Length == 0 && box.SelectionLength == 0, "Pane selection leaked.");
+            tabs.SelectedIndex = 25;
+            Check(box.SelectedText == "irs", "Selection not restored after a tab switch.");
+            writer.WriteLine("\"serverId\":\"s\",\"sessionId\":\"$1\",\"pane\":\"%24\",\"text\":\" second\"}}");
+            Record("tmux.pane.update", new { serverId = "s", sessionId = "$1", pane = "%24", title = "work" });
+            Record("tmux.output", new { serverId = "s2", sessionId = "$1", pane = "%24", text = "other" });
+            await window.LoadFileAsync(path);
+            Check(tabs.Items.Count == 27 && tabs.SelectedIndex == 25 && box.Text == "first second" &&
+                box.SelectedText == "irs" && ((PaneTab)tabs.SelectedItem).Label == "work" &&
+                !window.StatusText.Text.Contains("読み込み待ち"), "Live pane reload or metadata update failed.");
+            tabs.SelectedIndex = 26;
+            Check(box.Text == "other" && box.SelectionLength == 0, "Reused ID on another server.");
+            window.WholeMenu.IsChecked = true;
+            File.WriteAllText(legacy, """{"event":"output","data":{"text":"plain"}}""");
+            await window.LoadFileAsync(legacy);
+            Check(!tabs.IsVisible && window.SaruTermMenu.IsChecked && box.Text == "plain", "Stale tabs in a legacy log.");
+        }
+        finally
+        {
+            window.Close();
+            File.Delete(path);
+            File.Delete(legacy);
+            folder.Delete();
+        }
+    }
+
+    private static async Task CheckTmuxAsync(string path, string? screenshot)
+    {
+        string raw = File.ReadAllText(path).ReplaceLineEndings("\n");
+        const string start = "通常端末 開始\n$ tmux attach -t lab\n";
+        const string reconnect = "通常端末 再接続前\n";
+        const string change = "通常端末 別サーバーへ\n";
+        const string end = "通常端末 終了\n";
+        const string whole = start + "RAW-1 4 ペイン\n" + reconnect + "RAW-2 再描画\n" + change + "RAW-3 別サーバー\n" + end;
+        (string Title, string Id, string? Server, string Text)[] expected =
+        [
+            ("通常端末", "", null, start + reconnect + change + end),
+            ("build", "%0", "s120-100000", "build 成功\nbuild 再開\n"),
+            ("server", "%1", "s120-100000", "server 200 OK\nserver 204\n"),
+            ("experiment", "%2", "s120-100000", "experiment 測定 1\nexperiment 移動後\n"),
+            ("watch", "%3", "s120-100000", "watch 90%\n"),
+            ("deploy", "%0", "s245-200000", "deploy 完了\n")
+        ];
+        var window = new MainWindow(path) { ShowActivated = false };
+        var tabs = window.PaneTabs;
+        var box = window.Transcript;
+        string Text() => box.Text.ReplaceLineEndings("\n");
+        void CheckTabs()
+        {
+            Check(tabs.IsVisible && tabs.Items.Count == expected.Length, "Expected the terminal and five pane tabs.");
+            for (int i = 0; i < expected.Length; i++)
+            {
+                var want = expected[i];
+                var tab = (PaneTab)tabs.Items[i];
+                Check(tab.Label == want.Title && tab.Pane?.ServerId == want.Server && tab.Id == want.Id,
+                    $"Incorrect label or pane identity for {want.Title}.");
+                if (want.Server != null)
+                    Check(tab.Details.Contains(want.Server), $"Missing server in {want.Title} tooltip.");
+                if (want.Title == "experiment")
+                    Check(tab.Pane is { WindowId: "@1", IsClosed: true } && tab.Location.Contains("analysis"),
+                        "The moved and closed pane lost its metadata.");
+                tabs.SelectedIndex = i;
+                Check(box.IsReadOnly && Text() == want.Text, $"Missing, mixed or duplicate output in {want.Title}.");
+            }
+        }
+        void CheckBuild() => Check(tabs.IsVisible && tabs.SelectedIndex == 1 && Text() == expected[1].Text,
+            "The selected build pane was not preserved.");
+
+        window.Show();
+        try
+        {
+            await WaitForAsync(() => window.CurrentFilePath == path, "The tmux sample was not opened.");
+            Check(window.SaruTermMenu.IsChecked && tabs.SelectedIndex == 0, "Expected the normal terminal at startup.");
+            CheckTabs();
+            tabs.SelectedIndex = 1;
+            CheckBuild();
+            if (screenshot is not null)
+            {
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Capture((FrameworkElement)window.Content, screenshot);
+            }
+
+            window.WholeMenu.IsChecked = true;
+            Check(!tabs.IsVisible && Text() == whole, "Whole terminal should contain all and only output events.");
+            window.SaruTermMenu.IsChecked = true;
+            CheckBuild();
+            window.RawMenu.IsChecked = true;
+            Check(!tabs.IsVisible && Text() == raw, "JSON Lines mode did not preserve the source records.");
+            window.SaruTermMenu.IsChecked = true;
+            CheckBuild();
+
+            Click(window.SearchMenu);
+            window.SearchBox.Text = "deploy 完了";
+            Click(window.NextMenu);
+            Check(window.SearchStatus.Text == "見つかりません", "Search leaked into a different pane.");
+            window.SearchBox.Text = "build 再開";
+            Click(window.NextMenu);
+            Check(box.SelectedText == "build 再開", "The matching text was not selected.");
+            CheckCopy(box, "build 再開");
+            CheckBuild();
+
+            await ReloadWithF5Async(window);
+            CheckBuild();
+            CheckTabs();
+        }
+        finally { window.Close(); }
+    }
+
+    private static async Task ReloadWithF5Async(MainWindow window)
+    {
+        // The sample is immutable. Observe the read itself to avoid accepting a no-op.
+        var status = window.StatusText;
+        string initial = status.Text;
+        bool started = false;
+        var text = DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock))!;
+        void OnStatusChanged(object? sender, EventArgs e) => started |= status.Text == "読み込み中…";
+        text.AddValueChanged(status, OnStatusChanged);
+        try
+        {
+            var f5 = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window)!, Environment.TickCount, Key.F5)
+            {
+                RoutedEvent = Keyboard.PreviewKeyDownEvent
+            };
+            window.RaiseEvent(f5);
+            Check(f5.Handled && started, "F5 did not start a reload.");
+            await WaitForAsync(() => status.Text == initial, "The tmux reload did not finish.");
+        }
+        finally { text.RemoveValueChanged(status, OnStatusChanged); }
+    }
+
+    private static void CheckCopy(TextBox box, string expected)
+    {
+        string? copied = null;
+        void Intercept(object sender, DataObjectCopyingEventArgs e)
+        {
+            e.CancelCommand(); // Inspect WPF's copy payload without changing the system clipboard.
+            if (e.DataObject is DataObject data) copied = data.GetText();
+        }
+        DataObject.AddCopyingHandler(box, Intercept);
+        try { ApplicationCommands.Copy.Execute(null, box); }
+        finally { DataObject.RemoveCopyingHandler(box, Intercept); }
+        Check(copied == expected, "Copy did not contain exactly the selected text from this pane.");
     }
 
     private static void Click(MenuItem item) => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));

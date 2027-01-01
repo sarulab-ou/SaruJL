@@ -34,6 +34,8 @@
             <MenuItem x:Name="ModeMenu" Header="モード(_M)">
                 <MenuItem x:Name="SaruTermMenu" Header="SaruTerm(_S)" IsCheckable="True"
                           Checked="SelectMode" Unchecked="SelectMode"/>
+                <MenuItem x:Name="WholeMenu" Header="SaruTerm 端末全体(_T)" IsCheckable="True"
+                          Visibility="Collapsed" Checked="SelectMode" Unchecked="SelectMode"/>
                 <MenuItem x:Name="RawMenu" Header="元の JSON Lines(_J)" IsCheckable="True"
                           Checked="SelectMode" Unchecked="SelectMode"/>
             </MenuItem>
@@ -43,6 +45,57 @@
                 <MenuItem Header="バージョン情報(_A)..." Click="About"/>
             </MenuItem>
         </Menu>
+        <ListBox x:Name="PaneTabs" DockPanel.Dock="Top" Visibility="Collapsed"
+                 AutomationProperties.Name="端末と tmux ペイン" SelectionChanged="SelectPane"
+                 Background="#F3F5F8" BorderBrush="#D6DAE0" BorderThickness="0,0,0,1" Padding="0"
+                 ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                 VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.VirtualizationMode="Recycling">
+            <ListBox.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <VirtualizingStackPanel Orientation="Horizontal"/>
+                </ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+            <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                    <Setter Property="ToolTip" Value="{Binding Details}"/>
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+                    <Setter Property="Background" Value="Transparent"/>
+                    <Setter Property="Foreground" Value="#405064"/>
+                    <Setter Property="BorderBrush" Value="Transparent"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ListBoxItem">
+                                <Border Background="{TemplateBinding Background}" BorderThickness="0,0,0,2"
+                                        BorderBrush="{TemplateBinding BorderBrush}" Padding="14,8,14,7">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding Label}" MaxWidth="200" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock x:Name="PaneId" Text="{Binding Id}" Margin="8,0,0,0"
+                                                   FontFamily="Consolas" Opacity="0.82"
+                                                   VerticalAlignment="Center" MaxWidth="95" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding Id}" Value="">
+                                        <Setter TargetName="PaneId" Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                    <Style.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Background" Value="#E5EAF1"/>
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter Property="Background" Value="White"/>
+                            <Setter Property="Foreground" Value="#154C9C"/>
+                            <Setter Property="BorderBrush" Value="#2563BB"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </ListBox.ItemContainerStyle>
+        </ListBox>
         <Grid x:Name="FindBar" DockPanel.Dock="Top" Visibility="Collapsed" Background="#F5F6F8">
             <StackPanel Orientation="Horizontal" Margin="8,5">
                 <Label Content="検索" Target="{Binding ElementName=SearchBox}" VerticalAlignment="Center"/>

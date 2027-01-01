@@ -14,6 +14,11 @@ public partial class MainWindow : Window
     private string _source = "";
     private MenuItem? _mode;
     private int _request;
+    private bool _settingTabs;
+    private readonly record struct ViewKey(MenuItem Mode, string? ServerId, string? PaneId);
+    private readonly record struct Position(int Start, int Length, double Horizontal, double Vertical);
+    private readonly Dictionary<ViewKey, Position> _positions = [];
+    private ViewKey? _displayed;
 
     internal string? CurrentFilePath { get; private set; }
     internal bool IsRawMode => _mode == RawMenu;
@@ -81,11 +86,18 @@ public partial class MainWindow : Window
             });
             // A newer file selection takes precedence even if its read finished first.
             if (request != _request) return;
+            bool sameFile = string.Equals(fullPath, CurrentFilePath, StringComparison.OrdinalIgnoreCase);
+            if (!sameFile)
+            {
+                _positions.Clear();
+                _displayed = null;
+            }
             _source = result.source;
             _document = result.document;
             CurrentFilePath = fullPath;
             Title = $"{Path.GetFileName(fullPath)} — SaruJL";
             ReloadMenu.IsEnabled = true;
+            SetTabs(_document, sameFile);
             RenderDocument();
             Transcript.Focus();
         }
@@ -94,6 +106,40 @@ public partial class MainWindow : Window
         {
             if (request == _request) StatusText.Text = $"ログを開けません。{ex.Message}";
         }
+    }
+
+    private void SetTabs(LogDocument document, bool sameFile)
+    {
+        var previous = sameFile ? (PaneTabs.SelectedItem as PaneTab)?.Pane : null;
+        _settingTabs = true;
+        try
+        {
+            if (document.Panes.Count == 0)
+            {
+                PaneTabs.ItemsSource = null;
+                WholeMenu.Visibility = Visibility.Collapsed;
+                if (_mode == WholeMenu) SaruTermMenu.IsChecked = true;
+                return;
+            }
+
+            WholeMenu.Visibility = Visibility.Visible;
+            var tabs = new List<PaneTab>(document.Panes.Count + 1) { new(null) };
+            foreach (var pane in document.Panes) tabs.Add(new PaneTab(pane));
+            int index = previous == null ? 0 : tabs.FindIndex(tab =>
+                tab.Pane?.ServerId == previous.ServerId && tab.Pane.PaneId == previous.PaneId);
+            if (!sameFile && string.IsNullOrWhiteSpace(document.NormalText))
+                index = tabs.FindIndex(tab => !string.IsNullOrWhiteSpace(tab.Pane?.Text));
+            PaneTabs.ItemsSource = tabs;
+            PaneTabs.SelectedIndex = Math.Max(0, index);
+        }
+        finally { _settingTabs = false; }
+    }
+
+    private void SelectPane(object sender, SelectionChangedEventArgs e)
+    {
+        if (_settingTabs || PaneTabs.SelectedIndex < 0) return;
+        RenderDocument();
+        if (Mouse.LeftButton == MouseButtonState.Pressed) Transcript.Focus();
     }
 
     private void SelectMode(object sender, RoutedEventArgs e)
@@ -108,26 +154,49 @@ public partial class MainWindow : Window
         _mode = selected;
         foreach (MenuItem item in ModeMenu.Items)
             if (item != selected) item.IsChecked = false;
-        RenderDocument();
+        if (!_settingTabs) RenderDocument();
     }
 
     private void RenderDocument()
     {
-        string mode = IsRawMode ? "元の JSON Lines" : "SaruTerm";
+        string mode = IsRawMode ? "元の JSON Lines" : _mode == WholeMenu ? "SaruTerm 端末全体" : "SaruTerm";
         if (_document == null)
         {
             StatusText.Text = mode;
             return;
         }
 
-        Transcript.Text = IsRawMode ? _source : _document.Text;
-        Transcript.Select(0, 0);
-        Transcript.ScrollToHome();
+        if (_displayed is ViewKey previous)
+            _positions[previous] = new(Transcript.SelectionStart, Transcript.SelectionLength,
+                Transcript.HorizontalOffset, Transcript.VerticalOffset);
+
+        var tab = _mode == SaruTermMenu ? PaneTabs.SelectedItem as PaneTab : null;
+        PaneTabs.Visibility = tab == null ? Visibility.Collapsed : Visibility.Visible;
+        if (tab != null) PaneTabs.ScrollIntoView(tab);
+
+        // Only the selected view needs a TextBox, even for sessions with many panes.
+        string text = IsRawMode ? _source : tab == null ? _document.Text : tab.Pane?.Text ?? _document.NormalText;
+        var key = new ViewKey(_mode!, tab?.Pane?.ServerId, tab?.Pane?.PaneId);
+        _displayed = key;
+        var position = _positions.GetValueOrDefault(key);
+        Transcript.Text = text;
+        int start = Math.Min(position.Start, text.Length);
+        Transcript.Select(start, Math.Min(position.Length, text.Length - start));
+        Transcript.ScrollToHorizontalOffset(position.Horizontal);
+        Transcript.ScrollToVerticalOffset(position.Vertical);
         SearchStatus.Text = "";
         StatusText.Text = $"{mode}    ｜    {_document.Count:N0} 件    ｜    不正行 {_document.InvalidCount:N0} 件";
-        if (!IsRawMode && string.IsNullOrWhiteSpace(_document.Text))
+        if (_document.HasPendingLine) StatusText.Text += "    ｜    末尾の行は読み込み待ち";
+        if (tab != null)
         {
-            Hint.Text = "SaruTerm の出力がありません。［モード］から元の JSON Lines を確認できます。";
+            StatusText.Text += $"    ｜    tmux {_document.Panes.Count} ペイン";
+            if (tab.Pane != null)
+                StatusText.Text += $"    ｜    {tab.Location}    {tab.Name}" + (tab.Pane.IsClosed ? "（記録終了）" : "");
+        }
+        if (!IsRawMode && string.IsNullOrWhiteSpace(text))
+        {
+            Hint.Text = tab != null ? $"「{tab.Name}」の出力は記録されていません。" :
+                "SaruTerm の出力がありません。［モード］から元の JSON Lines を確認できます。";
             Hint.Visibility = Visibility.Visible;
             StatusText.Text += $"    ｜    {Hint.Text}";
         }
@@ -218,6 +287,10 @@ public partial class MainWindow : Window
             case Key.O when keys == ModifierKeys.Control: OpenFile(sender, e); break;
             case Key.F when keys == ModifierKeys.Control: OpenSearch(sender, e); break;
             case Key.F5 when keys == ModifierKeys.None: ReloadFile(sender, e); break;
+            case Key.Tab when PaneTabs.IsVisible && (keys & ~ModifierKeys.Shift) == ModifierKeys.Control:
+                int count = PaneTabs.Items.Count;
+                PaneTabs.SelectedIndex = (PaneTabs.SelectedIndex + (shift ? -1 : 1) + count) % count;
+                break;
             case Key.F3 when keys is ModifierKeys.None or ModifierKeys.Shift: Find(shift); break;
             case Key.Enter when SearchBox.IsKeyboardFocused: Find(shift); break;
             case Key.Escape when FindBar.IsVisible: CloseSearch(sender, e); break;

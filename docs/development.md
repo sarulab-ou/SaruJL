@@ -14,6 +14,18 @@ dotnet run --project tests/UpdateSmoke -c Release --no-build
 - UpdateSmoke は模擬 GitHub 応答でバージョン、URL、サイズ、ハッシュ、キャンセルを確認し、一時フォルダー内で置き換え、再起動、失敗時の復旧を検証します。
 - 開発時に指定された 38 件のサンプルを追加検証する場合は LogSmoke に `-- <パス>`、WindowSmoke に `-- --sample <パス>` を指定します。実ログはリポジトリや配布物に含めません。
 
+## tmux の検証
+
+同じ親フォルダーにある SaruTerm の `docs/tmux-log-format.md` と `docs/samples/tmux.jsonl` を参照します。サンプルは読み取り専用で、tmux や WSL を起動する必要はありません。
+
+```powershell
+$sample = '../SaruTerm/docs/samples/tmux.jsonl'
+dotnet run --project tests/LogSmoke -c Release --no-build -- --tmux $sample
+dotnet run --project tests/WindowSmoke -c Release --no-build -- --tmux $sample
+```
+
+52 件のサンプルから通常端末と 5 ペインの本文を検証します。ペインはファイル内の `(serverId, pane)` で識別します。再接続した build、移動して閉じた experiment、別サーバーで同じ ID を使う deploy を含みます。画面テストでは端末全体・原文との切り替え、検索、コピー対象、F5 も確認します。コピーはクリップボードに書き込む直前に取り消します。
+
 ## 配布物
 
 インストーラーには WSL Ubuntu 24.04 x64 の NSIS を使います。初回のツール準備は固定したパッケージの SHA-256 を確認し、作業ツリーの `.tools` へ展開します。ローカルの deb ファイルを使う場合は `-PackageCache <フォルダー>` を付けます。
@@ -22,7 +34,8 @@ dotnet run --project tests/UpdateSmoke -c Release --no-build
 ./scripts/Install-InstallerTools.ps1
 ./scripts/Build-Installer.ps1
 ./scripts/Test-Installer.ps1
-dotnet run --project tests/UpdateSmoke -c Release --no-build -- --restart artifacts/release/SaruJL-0.1.0-Update-x64.zip
+$version = ([xml](Get-Content -Raw src/SaruJL/SaruJL.csproj)).Project.PropertyGroup.Version
+dotnet run --project tests/UpdateSmoke -c Release --no-build -- --restart "artifacts/release/SaruJL-$version-Update-x64.zip"
 ```
 
 Build-Installer は自己完結型の発行、更新 ZIP 作成、セットアップ作成の順に実行します。Test-Installer は `/NoIntegration` でレジストリ登録やショートカット作成を省き、専用フォルダーでインストール、ファイル照合、再インストール、アンインストール、ユーザーファイルの保護を確認します。UpdateSmoke の `--restart` は指定の配布 ZIP を隔離先に適用し、本物の GUI がログを開き直すことを確認して閉じます。信頼できるローカルビルドだけを指定してください。
